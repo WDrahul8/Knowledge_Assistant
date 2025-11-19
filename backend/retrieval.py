@@ -48,7 +48,8 @@ class RetrievedItem:
 
 class RetrievalEngine:
     def __init__(self) -> None:
-        self.model = SentenceTransformer("sentence-transformers/all-MiniLM-L6-v2") if SentenceTransformer else None
+        # Skip SentenceTransformer on serverless to save memory
+        self.model = None
         self.store: List[Dict[str, Any]] = []
         self.bm25: Optional[BM25Okapi] = None
         self.use_gemini_embeddings = bool(GOOGLE_API_KEY)
