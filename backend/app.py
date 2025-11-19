@@ -18,8 +18,14 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Singleton retrieval engine
-engine = RetrievalEngine()
+# Lazy-init retrieval engine to avoid import-time crashes
+engine = None
+
+def get_engine():
+    global engine
+    if engine is None:
+        engine = RetrievalEngine()
+    return engine
 
 # Schemas
 class UserContext(BaseModel):
@@ -100,7 +106,7 @@ def ingest(req: IngestRequest):
             }
             for d in req.documents
         ]
-        count = engine.add_documents(docs)
+        count = get_engine().add_documents(docs)
         return IngestResponse(status="ok", indexed_count=count)
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -109,13 +115,13 @@ def ingest(req: IngestRequest):
 @app.post("/chat", response_model=ChatResponse)
 def chat(req: ChatRequest):
     try:
-        items: List[RetrievedItem] = engine.search(
+        items: List[RetrievedItem] = get_engine().search(
             query=req.message,
             top_k=req.top_k,
             user_id=req.user_id,
             context=req.context.model_dump() if req.context else None,
         )
-        confidence = engine.compute_confidence(items)
+        confidence = get_engine().compute_confidence(items)
 
         citations = [
             Citation(
@@ -144,7 +150,7 @@ def chat(req: ChatRequest):
 @app.get("/docs/search", response_model=List[SearchResult])
 def docs_search(q: str, top_k: int = 5, user_id: Optional[str] = None):
     try:
-        items: List[RetrievedItem] = engine.search(
+        items: List[RetrievedItem] = get_engine().search(
             query=q,
             top_k=top_k,
             user_id=user_id,

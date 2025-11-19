@@ -1,18 +1,21 @@
 from typing import List, Dict, Any, Optional
 from dataclasses import dataclass
 import numpy as np
-from rank_bm25 import BM25Okapi
-import google.generativeai as genai
-from .config import GOOGLE_API_KEY, EMBEDDING_MODEL, MAX_CHUNK_SIZE, CHUNK_OVERLAP
+import os
 
-# Configure Gemini
-if GOOGLE_API_KEY:
-    genai.configure(api_key=GOOGLE_API_KEY)
+# Lazy imports to reduce memory
+BM25Okapi = None
+genai = None
 
-try:
-    from sentence_transformers import SentenceTransformer
-except Exception:  # pragma: no cover
-    SentenceTransformer = None  # type: ignore
+def _lazy_init():
+    global BM25Okapi, genai
+    if BM25Okapi is None:
+        from rank_bm25 import BM25Okapi as _BM25
+        BM25Okapi = _BM25
+    if genai is None and os.getenv("GOOGLE_API_KEY"):
+        import google.generativeai as _genai
+        _genai.configure(api_key=os.getenv("GOOGLE_API_KEY"))
+        genai = _genai
 
 
 def _cosine_sim(a: np.ndarray, b: np.ndarray) -> float:
@@ -22,7 +25,7 @@ def _cosine_sim(a: np.ndarray, b: np.ndarray) -> float:
     return float(np.dot(a, b) / denom)
 
 
-def _chunk_text(text: str, max_chars: int = MAX_CHUNK_SIZE, overlap: int = CHUNK_OVERLAP) -> List[str]:
+def _chunk_text(text: str, max_chars: int = 1200, overlap: int = 150) -> List[str]:
     chunks: List[str] = []
     i = 0
     n = len(text)
@@ -48,11 +51,11 @@ class RetrievedItem:
 
 class RetrievalEngine:
     def __init__(self) -> None:
-        # Skip SentenceTransformer on serverless to save memory
+        _lazy_init()  # Initialize imports on first use
         self.model = None
         self.store: List[Dict[str, Any]] = []
-        self.bm25: Optional[BM25Okapi] = None
-        self.use_gemini_embeddings = bool(GOOGLE_API_KEY)
+        self.bm25: Optional[Any] = None
+        self.use_gemini_embeddings = bool(os.getenv("GOOGLE_API_KEY"))
 
     def add_documents(self, docs: List[Dict[str, Any]]) -> int:
         count = 0
@@ -165,33 +168,29 @@ class RetrievalEngine:
 
     def _embed(self, texts: List[str]) -> List[np.ndarray]:
         # Use Gemini embeddings if available
-        if self.use_gemini_embeddings:
+        if self.use_gemini_embeddings and genai:
             try:
                 embeddings = []
-                for text in texts:
+                # Batch limit to 5 to avoid timeouts
+                for text in texts[:5]:
                     result = genai.embed_content(
-                        model=EMBEDDING_MODEL,
-                        content=text,
+                        model="models/text-embedding-004",
+                        content=text[:1000],  # Truncate long texts
                         task_type="retrieval_document"
                     )
-                    embeddings.append(np.array(result["embedding"], dtype=float))
+                    embeddings.append(np.array(result["embedding"], dtype=np.float32))
+                # Pad if needed
+                while len(embeddings) < len(texts):
+                    embeddings.append(self._hash_embed(texts[len(embeddings)]))
                 return embeddings
             except Exception as e:
-                print(f"Gemini embedding error: {e}, falling back")
+                print(f"Gemini error: {e}")
         
-        # Fallback to SentenceTransformer
-        if self.model:
-            try:
-                vecs = self.model.encode(texts, normalize_embeddings=True)
-                return [np.array(v, dtype=float) for v in vecs]
-            except Exception:
-                pass
-        
-        # Last resort: hash-based pseudo-embedding
+        # Fallback: hash-based
         return [self._hash_embed(t) for t in texts]
 
     def _hash_embed(self, text: str, dim: int = 384) -> np.ndarray:
-        rng = np.random.default_rng(abs(hash(text)) % (2**32))
-        vec = rng.standard_normal(dim)
+        rng = np.random.default_rng(abs(hash(text[:500])) % (2**32))
+        vec = rng.standard_normal(dim).astype(np.float32)
         vec = vec / (np.linalg.norm(vec) + 1e-9)
         return vec

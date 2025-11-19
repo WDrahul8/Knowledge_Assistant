@@ -1,15 +1,24 @@
-import google.generativeai as genai
+import os
 from typing import List
-from .retrieval import RetrievedItem
-from .config import GOOGLE_API_KEY, GENERATION_MODEL, TEMPERATURE
 
-if GOOGLE_API_KEY:
-    genai.configure(api_key=GOOGLE_API_KEY)
+# Lazy import
+genai = None
+
+def _init_genai():
+    global genai
+    if genai is None and os.getenv("GOOGLE_API_KEY"):
+        import google.generativeai as _genai
+        _genai.configure(api_key=os.getenv("GOOGLE_API_KEY"))
+        genai = _genai
+
+from .retrieval import RetrievedItem
 
 
 def generate_grounded_answer(query: str, retrieved_items: List[RetrievedItem]) -> str:
     """Generate answer using Gemini with retrieved context and citations."""
-    if not GOOGLE_API_KEY:
+    _init_genai()
+    
+    if not os.getenv("GOOGLE_API_KEY") or not genai:
         return _fallback_answer(query, retrieved_items)
     
     if not retrieved_items:
@@ -41,17 +50,17 @@ User Question: {query}
 Answer (short and crisp with citations):"""
     
     try:
-        model = genai.GenerativeModel(GENERATION_MODEL)
+        model = genai.GenerativeModel("gemini-1.5-flash")
         response = model.generate_content(
             prompt,
             generation_config=genai.GenerationConfig(
-                temperature=TEMPERATURE,
-                max_output_tokens=800,
+                temperature=0.2,
+                max_output_tokens=500,  # Reduced for faster response
             )
         )
         return response.text.strip()
     except Exception as e:
-        print(f"Gemini generation error: {e}")
+        print(f"Gemini error: {e}")
         return _fallback_answer(query, retrieved_items)
 
 
